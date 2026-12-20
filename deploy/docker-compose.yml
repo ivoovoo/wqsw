@@ -1,0 +1,119 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: wqsw_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wqsw}
+      POSTGRES_USER: ${POSTGRES_USER:-wqsw}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wqsw} -d ${POSTGRES_DB:-wqsw}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: wqsw_ollama
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+      - ./Modelfile:/Modelfile:ro
+    environment:
+      OLLAMA_KEEP_ALIVE: "30m"
+      OLLAMA_NUM_PARALLEL: "2"
+    networks:
+      - internal
+
+  media-worker:
+    build:
+      context: ./media-worker
+      dockerfile: Dockerfile
+    container_name: wqsw_media_worker
+    restart: unless-stopped
+    environment:
+      LOCAL_IMAGE_MODEL: "${LOCAL_IMAGE_MODEL:-stabilityai/sdxl-turbo}"
+      LOCAL_MUSIC_MODEL: "${LOCAL_MUSIC_MODEL:-facebook/musicgen-small}"
+      LOCAL_VIDEO_MODEL: "${LOCAL_VIDEO_MODEL:-Wan-AI/Wan2.1-T2V-1.3B-Diffusers}"
+      HF_HOME: "/root/.cache/huggingface"
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+      - media_outputs:/worker/outputs
+    networks:
+      - internal
+
+  web-api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: wqsw_web_api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+      media-worker:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      LOCAL_ONLY: "true"
+      DATABASE_URL: "postgresql://${POSTGRES_USER:-wqsw}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-wqsw}"
+      OLLAMA_URL: "http://ollama:11434"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-wqsw-core}"
+      MEDIA_WORKER_URL: "http://media-worker:8000"
+      ADMIN_PASSCODE: "${ADMIN_PASSCODE:?Set ADMIN_PASSCODE in .env}"
+      API_ACCESS_KEY: "${API_ACCESS_KEY:-}"
+      SESSION_SECRET: "${SESSION_SECRET:?Set SESSION_SECRET in .env}"
+    networks:
+      - internal
+
+  telegram-bot:
+    build:
+      context: ./bot
+      dockerfile: Dockerfile
+    container_name: wqsw_telegram_bot
+    restart: unless-stopped
+    depends_on:
+      - web-api
+    environment:
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}"
+      BACKEND_API_URL: "http://web-api:3000"
+      API_ACCESS_KEY: "${API_ACCESS_KEY:-}"
+    networks:
+      - internal
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: wqsw_nginx
+    restart: unless-stopped
+    depends_on:
+      - web-api
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+      - certbot_www:/var/www/certbot:ro
+      - certbot_conf:/etc/letsencrypt:ro
+    networks:
+      - internal
+
+volumes:
+  pg_data:
+  ollama_data:
+  hf_cache:
+  media_outputs:
+  certbot_www:
+  certbot_conf:
+
+networks:
+  internal:
+    driver: bridge

@@ -1,0 +1,11 @@
+fastapi==0.115.6
+uvicorn==0.34.0
+pydantic==2.10.4
+torch==2.5.1
+diffusers==0.32.1
+transformers==4.47.1
+accelerate==1.2.1
+scipy==1.14.1
+pillow==11.0.0
+imageio[ffmpeg]==2.36.1
+numpy==1.26.4

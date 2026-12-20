@@ -1,0 +1,6 @@
+{
+  "name": "AetherCore — ИИ-чат, Telegram-бот, API и админка",
+  "description": "Веб-платформа с ИИ-чатом, медиа-студией, симулятором Telegram-бота, админ-панелью статистики и пакетом автодеплоя в Docker на Ubuntu с PostgreSQL, Ollama (Qwen), Nginx и SSL.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
