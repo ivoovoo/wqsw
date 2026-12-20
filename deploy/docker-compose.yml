@@ -30,23 +30,6 @@ services:
     networks:
       - internal
 
-  media-worker:
-    build:
-      context: ./media-worker
-      dockerfile: Dockerfile
-    container_name: wqsw_media_worker
-    restart: unless-stopped
-    environment:
-      LOCAL_IMAGE_MODEL: "${LOCAL_IMAGE_MODEL:-stabilityai/sdxl-turbo}"
-      LOCAL_MUSIC_MODEL: "${LOCAL_MUSIC_MODEL:-facebook/musicgen-small}"
-      LOCAL_VIDEO_MODEL: "${LOCAL_VIDEO_MODEL:-Wan-AI/Wan2.1-T2V-1.3B-Diffusers}"
-      HF_HOME: "/root/.cache/huggingface"
-    volumes:
-      - hf_cache:/root/.cache/huggingface
-      - media_outputs:/worker/outputs
-    networks:
-      - internal
-
   web-api:
     build:
       context: ..
@@ -58,8 +41,6 @@ services:
         condition: service_healthy
       ollama:
         condition: service_started
-      media-worker:
-        condition: service_started
     environment:
       NODE_ENV: production
       PORT: "3000"
@@ -67,7 +48,7 @@ services:
       DATABASE_URL: "postgresql://${POSTGRES_USER:-wqsw}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-wqsw}"
       OLLAMA_URL: "http://ollama:11434"
       OLLAMA_MODEL: "${OLLAMA_MODEL:-wqsw-core}"
-      MEDIA_WORKER_URL: "http://media-worker:8000"
+      MEDIA_WORKER_URL: "${MEDIA_WORKER_URL:-}"
       ADMIN_PASSCODE: "${ADMIN_PASSCODE:?Set ADMIN_PASSCODE in .env}"
       API_ACCESS_KEY: "${API_ACCESS_KEY:-}"
       SESSION_SECRET: "${SESSION_SECRET:?Set SESSION_SECRET in .env}"
@@ -103,6 +84,25 @@ services:
       - ./ssl:/etc/nginx/ssl:ro
       - certbot_www:/var/www/certbot:ro
       - certbot_conf:/etc/letsencrypt:ro
+    networks:
+      - internal
+
+  # Опциональный тяжёлый локальный воркер (включается флагом --profile media-worker)
+  media-worker:
+    profiles: ["media-worker"]
+    build:
+      context: ./media-worker
+      dockerfile: Dockerfile
+    container_name: wqsw_media_worker
+    restart: unless-stopped
+    environment:
+      LOCAL_IMAGE_MODEL: "${LOCAL_IMAGE_MODEL:-stabilityai/sdxl-turbo}"
+      LOCAL_MUSIC_MODEL: "${LOCAL_MUSIC_MODEL:-facebook/musicgen-small}"
+      LOCAL_VIDEO_MODEL: "${LOCAL_VIDEO_MODEL:-Wan-AI/Wan2.1-T2V-1.3B-Diffusers}"
+      HF_HOME: "/root/.cache/huggingface"
+    volumes:
+      - hf_cache:/root/.cache/huggingface
+      - media_outputs:/worker/outputs
     networks:
       - internal
 

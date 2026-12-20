@@ -219,6 +219,32 @@ function buildSafeSvgArtwork(palette: string[], title: string, aspectRatio: stri
 </svg>`;
 }
 
+async function callLocalOllamaJson<T>(systemPrompt: string, userPrompt: string): Promise<T | null> {
+  const ollamaUrl = process.env.OLLAMA_URL?.trim();
+  const ollamaModel = process.env.OLLAMA_MODEL?.trim() || 'wqsw-core';
+  if (!ollamaUrl) return null;
+  const res = await fetch(`${ollamaUrl.replace(/\/$/, '')}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: ollamaModel,
+      format: 'json',
+      stream: false,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+    }),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { message?: { content?: string } };
+  try {
+    return JSON.parse(data.message?.content?.trim() || '{}') as T;
+  } catch {
+    return null;
+  }
+}
+
 export async function generateImagePayload(params: {
   prompt: string;
   style?: string;
@@ -263,48 +289,7 @@ export async function generateImagePayload(params: {
     }
   }
 
-  if (process.env.LOCAL_ONLY === 'true') {
-    throw new Error('Локальный генератор фото (MEDIA_WORKER_URL) не настроен или не ответил.');
-  }
-
-  const interaction = await ai.interactions.create({
-    model: 'gemini-helium',
-    system_instruction:
-      'Ты — арт-директор и инженер генерации фотореалистичных изображений. Никогда не упоминай названия коммерческих ИИ-моделей. Верни строгий JSON с детализированным промптом для локального генератора Flux/SDXL на Ubuntu и палитрой из 3 HEX-цветов.',
-    input: `Запрос пользователя: "${params.prompt}". Стиль: "${style}". Формат: "${aspectRatio}".`,
-    store: false,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: {
-        type: 'object',
-        properties: {
-          title: { type: 'string' },
-          refinedPromptEn: { type: 'string' },
-          negativePromptEn: { type: 'string' },
-          compositionSummaryRu: { type: 'string' },
-          lens: { type: 'string' },
-          lighting: { type: 'string' },
-          steps: { type: 'integer' },
-          cfgScale: { type: 'number' },
-          palette: { type: 'array', items: { type: 'string' } },
-        },
-        required: [
-          'title',
-          'refinedPromptEn',
-          'negativePromptEn',
-          'compositionSummaryRu',
-          'lens',
-          'lighting',
-          'steps',
-          'cfgScale',
-          'palette',
-        ],
-      },
-    },
-  });
-
-  const parsed = JSON.parse(interaction.output_text?.trim() || '{}') as {
+  let parsed: {
     title?: string;
     refinedPromptEn?: string;
     negativePromptEn?: string;
@@ -314,7 +299,52 @@ export async function generateImagePayload(params: {
     steps?: number;
     cfgScale?: number;
     palette?: string[];
-  };
+  } = {};
+
+  const imageSys =
+    'Ты — арт-директор и инженер генерации фотореалистичных изображений. Верни строгий JSON с полями title, refinedPromptEn, negativePromptEn, compositionSummaryRu, lens, lighting, steps, cfgScale и palette (массив из 3 HEX-цветов).';
+  const imageInput = `Запрос пользователя: "${params.prompt}". Стиль: "${style}". Формат: "${aspectRatio}".`;
+
+  if (process.env.LOCAL_ONLY === 'true' || process.env.OLLAMA_URL?.trim()) {
+    parsed = (await callLocalOllamaJson(imageSys, imageInput)) ?? {};
+  } else {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction: imageSys,
+      input: imageInput,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            refinedPromptEn: { type: 'string' },
+            negativePromptEn: { type: 'string' },
+            compositionSummaryRu: { type: 'string' },
+            lens: { type: 'string' },
+            lighting: { type: 'string' },
+            steps: { type: 'integer' },
+            cfgScale: { type: 'number' },
+            palette: { type: 'array', items: { type: 'string' } },
+          },
+          required: [
+            'title',
+            'refinedPromptEn',
+            'negativePromptEn',
+            'compositionSummaryRu',
+            'lens',
+            'lighting',
+            'steps',
+            'cfgScale',
+            'palette',
+          ],
+        },
+      },
+    });
+    parsed = JSON.parse(interaction.output_text?.trim() || '{}');
+  }
 
   const palette = Array.isArray(parsed.palette) && parsed.palette.length >= 3
     ? parsed.palette.slice(0, 3)
@@ -378,52 +408,55 @@ export async function generateMusicPayload(params: {
     }
   }
 
-  if (process.env.LOCAL_ONLY === 'true') {
-    throw new Error('Локальный генератор музыки (MEDIA_WORKER_URL) не настроен или не ответил.');
-  }
+  let parsed: Partial<MusicCompositionResult> = {};
+  const musicSys =
+    'Ты — композитор и саунд-дизайнер. Верни строгий JSON с полями title, genre, bpm, musicalKey, moodRu, arrangementNotesRu, musicGenPromptEn, chords, melodyHz (16 чисел 220..880), bassHz (16 чисел 65..196), drumPattern (16 целых 0..3).';
+  const musicInput = `Запрос трека: "${params.prompt}". Жанр: "${params.genre || 'Атмосферный синтвейв'}". Темп BPM: ${params.bpm || 112}.`;
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-helium',
-    system_instruction:
-      'Ты — композитор и саунд-дизайнер. Сгенерируй музыкальную композицию в строгом JSON для встроенного полифонического Web Audio синтезатора и промпт для локального MusicGen. melodyHz должна содержать 16 частот в Гц от 220 до 880, bassHz — 16 частот в Гц от 65 до 196, drumPattern — 16 целых чисел (0=тишина, 1=кик, 2=снэр, 3=хэт).',
-    input: `Запрос трека: "${params.prompt}". Жанр: "${params.genre || 'Атмосферный синтвейв'}". Желаемый темп BPM: ${params.bpm || 112}.`,
-    store: false,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: {
-        type: 'object',
-        properties: {
-          title: { type: 'string' },
-          genre: { type: 'string' },
-          bpm: { type: 'integer' },
-          musicalKey: { type: 'string' },
-          moodRu: { type: 'string' },
-          arrangementNotesRu: { type: 'string' },
-          musicGenPromptEn: { type: 'string' },
-          chords: { type: 'array', items: { type: 'string' } },
-          melodyHz: { type: 'array', items: { type: 'number' } },
-          bassHz: { type: 'array', items: { type: 'number' } },
-          drumPattern: { type: 'array', items: { type: 'integer' } },
+  if (process.env.LOCAL_ONLY === 'true' || process.env.OLLAMA_URL?.trim()) {
+    parsed = (await callLocalOllamaJson<Partial<MusicCompositionResult>>(musicSys, musicInput)) ?? {};
+  } else {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction: musicSys,
+      input: musicInput,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            genre: { type: 'string' },
+            bpm: { type: 'integer' },
+            musicalKey: { type: 'string' },
+            moodRu: { type: 'string' },
+            arrangementNotesRu: { type: 'string' },
+            musicGenPromptEn: { type: 'string' },
+            chords: { type: 'array', items: { type: 'string' } },
+            melodyHz: { type: 'array', items: { type: 'number' } },
+            bassHz: { type: 'array', items: { type: 'number' } },
+            drumPattern: { type: 'array', items: { type: 'integer' } },
+          },
+          required: [
+            'title',
+            'genre',
+            'bpm',
+            'musicalKey',
+            'moodRu',
+            'arrangementNotesRu',
+            'musicGenPromptEn',
+            'chords',
+            'melodyHz',
+            'bassHz',
+            'drumPattern',
+          ],
         },
-        required: [
-          'title',
-          'genre',
-          'bpm',
-          'musicalKey',
-          'moodRu',
-          'arrangementNotesRu',
-          'musicGenPromptEn',
-          'chords',
-          'melodyHz',
-          'bassHz',
-          'drumPattern',
-        ],
       },
-    },
-  });
-
-  const parsed = JSON.parse(interaction.output_text?.trim() || '{}') as Partial<MusicCompositionResult>;
+    });
+    parsed = JSON.parse(interaction.output_text?.trim() || '{}') as Partial<MusicCompositionResult>;
+  }
   const safeBpm = Math.min(Math.max(Number(parsed.bpm) || params.bpm || 112, 60), 170);
 
   return {
@@ -495,54 +528,57 @@ export async function generateVideoPayload(params: {
     }
   }
 
-  if (process.env.LOCAL_ONLY === 'true') {
-    throw new Error('Локальный генератор видео (MEDIA_WORKER_URL) не настроен или не ответил.');
-  }
+  let parsed: Partial<VideoStoryboardResult> = {};
+  const videoSys =
+    'Ты — режиссёр монтажа и оператор. Верни строгий JSON с полями title, wanPromptEn, negativePromptEn, cameraMovementRu, lightingNotesRu и scenes (массив из 4 объектов: timeRange, visualRu, cameraActionRu, accentColor).';
+  const videoInput = `Сценарий видео: "${params.prompt}". Длительность: ${durationSec} сек. Формат: ${params.aspectRatio || '16:9'}.`;
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-helium',
-    system_instruction:
-      'Ты — режиссёр монтажа и оператор для локального генератора видео (1280x720, 24fps). Никогда не упоминай названия коммерческих брендов или моделей в тексте для пользователя. Верни строгий JSON с 4 последовательными сценами раскадровки и готовым английским промптом движения камеры.',
-    input: `Сценарий видео: "${params.prompt}". Длительность: ${durationSec} сек. Формат: ${params.aspectRatio || '16:9'}.`,
-    store: false,
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: {
-        type: 'object',
-        properties: {
-          title: { type: 'string' },
-          wanPromptEn: { type: 'string' },
-          negativePromptEn: { type: 'string' },
-          cameraMovementRu: { type: 'string' },
-          lightingNotesRu: { type: 'string' },
-          scenes: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                timeRange: { type: 'string' },
-                visualRu: { type: 'string' },
-                cameraActionRu: { type: 'string' },
-                accentColor: { type: 'string' },
+  if (process.env.LOCAL_ONLY === 'true' || process.env.OLLAMA_URL?.trim()) {
+    parsed = (await callLocalOllamaJson<Partial<VideoStoryboardResult>>(videoSys, videoInput)) ?? {};
+  } else {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction: videoSys,
+      input: videoInput,
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            wanPromptEn: { type: 'string' },
+            negativePromptEn: { type: 'string' },
+            cameraMovementRu: { type: 'string' },
+            lightingNotesRu: { type: 'string' },
+            scenes: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  timeRange: { type: 'string' },
+                  visualRu: { type: 'string' },
+                  cameraActionRu: { type: 'string' },
+                  accentColor: { type: 'string' },
+                },
+                required: ['timeRange', 'visualRu', 'cameraActionRu', 'accentColor'],
               },
-              required: ['timeRange', 'visualRu', 'cameraActionRu', 'accentColor'],
             },
           },
+          required: [
+            'title',
+            'wanPromptEn',
+            'negativePromptEn',
+            'cameraMovementRu',
+            'lightingNotesRu',
+            'scenes',
+          ],
         },
-        required: [
-          'title',
-          'wanPromptEn',
-          'negativePromptEn',
-          'cameraMovementRu',
-          'lightingNotesRu',
-          'scenes',
-        ],
       },
-    },
-  });
-
-  const parsed = JSON.parse(interaction.output_text?.trim() || '{}') as Partial<VideoStoryboardResult>;
+    });
+    parsed = JSON.parse(interaction.output_text?.trim() || '{}') as Partial<VideoStoryboardResult>;
+  }
 
   return {
     mode: 'studio-storyboard',
