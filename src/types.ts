@@ -5,14 +5,25 @@ export type WorkspaceSection =
   | 'admin'
   | 'api';
 
-export type ChatDepth = 'detailed' | 'technical' | 'creative' | 'concise';
+export type ChatDepth = 'pro' | 'fast' | 'code' | 'creative';
 
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  thought?: string;
+  thinkingMs?: number;
+  modelLabel?: string;
   latencyMs?: number;
+  ttftMs?: number;
   createdAt: string;
+}
+
+export interface ChatThread {
+  id: string;
+  title: string;
+  updatedAt: string;
+  messages: ChatMessage[];
 }
 
 export interface ImageSpecResult {
@@ -82,6 +93,7 @@ export interface RequestLog {
   id: string;
   userId: string;
   username: string;
+  email?: string;
   channel: 'web' | 'telegram' | 'api';
   type: 'chat' | 'image' | 'music' | 'video';
   prompt: string;
@@ -94,8 +106,41 @@ export interface RequestLog {
 export interface UserRecord {
   id: string;
   username: string;
+  email?: string;
+  photoURL?: string;
   channel: 'web' | 'telegram' | 'api';
   firstSeen: string;
   lastActive: string;
   requestCount: number;
 }
+
+export type ResponseStyle = 'balanced' | 'concise' | 'detailed' | 'technical';
+export type PreferredLanguage = 'en' | 'ru' | 'auto';
+export type ProfileAccent = 'zinc' | 'blue' | 'emerald' | 'violet' | 'amber';
+
+export interface UserProfileData {
+  uid: string;
+  displayName: string;
+  email: string;
+  photoURL: string;
+  bio: string;
+  customInstructions: string;
+  defaultModel: ChatDepth;
+  responseStyle: ResponseStyle;
+  preferredLanguage: PreferredLanguage;
+  accentColor: ProfileAccent;
+  requestCount: number;
+  createdAt: string;
+  lastActiveAt: string;
+}
+
+export interface EditableUserProfile {
+  displayName: string;
+  bio: string;
+  customInstructions: string;
+  defaultModel: ChatDepth;
+  responseStyle: ResponseStyle;
+  preferredLanguage: PreferredLanguage;
+  accentColor: ProfileAccent;
+}
+

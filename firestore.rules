@@ -1,0 +1,352 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'daoecosystem@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation Blueprints (synchronized verbatim with firebase-blueprint.json)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'provider',
+          'requestCount',
+          'createdAt',
+          'lastActiveAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'provider',
+          'requestCount',
+          'createdAt',
+          'lastActiveAt',
+          'bio',
+          'customInstructions',
+          'defaultModel',
+          'responseStyle',
+          'preferredLanguage',
+          'accentColor'
+        ])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.provider is string && data.provider == 'google'
+        && data.requestCount is int && data.requestCount >= 0 && data.requestCount <= 1000000
+        && data.createdAt is timestamp
+        && data.lastActiveAt is timestamp
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 240))
+        && (!('customInstructions' in data) || (data.customInstructions is string && data.customInstructions.size() <= 1500))
+        && (!('defaultModel' in data) || (data.defaultModel is string && (data.defaultModel == 'pro' || data.defaultModel == 'fast' || data.defaultModel == 'code' || data.defaultModel == 'creative')))
+        && (!('responseStyle' in data) || (data.responseStyle is string && (data.responseStyle == 'balanced' || data.responseStyle == 'concise' || data.responseStyle == 'detailed' || data.responseStyle == 'technical')))
+        && (!('preferredLanguage' in data) || (data.preferredLanguage is string && (data.preferredLanguage == 'en' || data.preferredLanguage == 'ru' || data.preferredLanguage == 'auto')))
+        && (!('accentColor' in data) || (data.accentColor is string && (data.accentColor == 'zinc' || data.accentColor == 'blue' || data.accentColor == 'emerald' || data.accentColor == 'violet' || data.accentColor == 'amber')));
+    }
+
+    function isValidChatThread(data, userId, threadId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'title',
+          'messageCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'title',
+          'messageCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string && data.id == threadId && isValidId(data.id)
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, threadId, messageId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'threadId',
+          'role',
+          'text',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'threadId',
+          'role',
+          'text',
+          'thought',
+          'modelLabel',
+          'latencyMs',
+          'ttftMs',
+          'thinkingMs',
+          'createdAt'
+        ])
+        && data.id is string && data.id == messageId && isValidId(data.id)
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.threadId is string && data.threadId == threadId && isValidId(data.threadId)
+        && data.role is string && (data.role == 'user' || data.role == 'assistant')
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 32000
+        && (!('thought' in data) || (data.thought is string && data.thought.size() <= 8000))
+        && (!('modelLabel' in data) || (data.modelLabel is string && data.modelLabel.size() <= 48))
+        && (!('latencyMs' in data) || (data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 600000))
+        && (!('ttftMs' in data) || (data.ttftMs is int && data.ttftMs >= 0 && data.ttftMs <= 600000))
+        && (!('thinkingMs' in data) || (data.thinkingMs is int && data.thinkingMs >= 0 && data.thinkingMs <= 600000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRequestLog(data, requestId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'username',
+          'email',
+          'channel',
+          'type',
+          'prompt',
+          'responsePreview',
+          'latencyMs',
+          'status',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'username',
+          'email',
+          'channel',
+          'type',
+          'prompt',
+          'responsePreview',
+          'latencyMs',
+          'status',
+          'createdAt'
+        ])
+        && data.id is string && data.id == requestId && isValidId(data.id)
+        && data.userId is string && isValidId(data.userId)
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 120
+        && data.email is string && data.email.size() <= 200
+        && data.channel is string && (data.channel == 'web' || data.channel == 'telegram' || data.channel == 'api')
+        && data.type is string && (data.type == 'chat' || data.type == 'image' || data.type == 'music' || data.type == 'video')
+        && data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 4000
+        && data.responsePreview is string && data.responsePreview.size() <= 6000
+        && data.latencyMs is int && data.latencyMs >= 0 && data.latencyMs <= 600000
+        && data.status is string && (data.status == 'ok' || data.status == 'error')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminRole(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedAt'])
+        && data.uid is string && data.uid == adminUid && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.grantedAt is timestamp;
+    }
+
+    // 1. User Profiles (Strict PII Isolation)
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().requestCount == 0
+        && incoming().createdAt == request.time
+        && incoming().lastActiveAt == request.time
+        && isOwner(userId);
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().provider == existing().provider
+        && incoming().lastActiveAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'email',
+              'photoURL',
+              'bio',
+              'customInstructions',
+              'defaultModel',
+              'responseStyle',
+              'preferredLanguage',
+              'accentColor',
+              'requestCount',
+              'lastActiveAt'
+            ])
+            && incoming().requestCount >= existing().requestCount
+            && incoming().requestCount <= existing().requestCount + 1
+          )
+        );
+
+      allow delete: if isVerified() && isValidId(userId) && isAdmin();
+
+      // 2. User Chat Threads (Master Gate -> /users/{userId})
+      match /threads/{threadId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(threadId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerified() && (isOwner(userId) || isAdmin()) && (resource.data.userId == request.auth.uid || isAdmin());
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(threadId)
+          && isValidChatThread(incoming(), userId, threadId)
+          && incoming().userId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(threadId)
+          && isValidChatThread(incoming(), userId, threadId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'messageCount', 'updatedAt'])
+              && exists(/databases/$(database)/documents/users/$(userId))
+            )
+          );
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(threadId) && (isOwner(userId) || isAdmin());
+
+        // 3. Thread Messages (Master Gate -> parent thread)
+        match /messages/{messageId} {
+          allow get: if isVerified() && isValidId(userId) && isValidId(threadId) && isValidId(messageId) && (isOwner(userId) || isAdmin());
+          allow list: if isVerified() && (isOwner(userId) || isAdmin()) && (resource.data.userId == request.auth.uid || isAdmin());
+
+          allow create: if isVerified()
+            && isValidId(userId)
+            && isValidId(threadId)
+            && isValidId(messageId)
+            && isValidChatMessage(incoming(), userId, threadId, messageId)
+            && incoming().userId == request.auth.uid
+            && incoming().createdAt == request.time
+            && isOwner(userId)
+            && get(/databases/$(database)/documents/users/$(userId)/threads/$(threadId)).data.userId == request.auth.uid;
+
+          allow update: if isVerified()
+            && isValidId(userId)
+            && isValidId(threadId)
+            && isValidId(messageId)
+            && isValidChatMessage(incoming(), userId, threadId, messageId)
+            && incoming().id == existing().id
+            && incoming().userId == existing().userId
+            && incoming().threadId == existing().threadId
+            && incoming().role == existing().role
+            && incoming().createdAt == existing().createdAt
+            && isAdmin();
+
+          allow delete: if isVerified() && isValidId(userId) && isValidId(threadId) && isValidId(messageId) && (isOwner(userId) || isAdmin());
+        }
+      }
+    }
+
+    // 4. Request Audit Logs (Cloud History of All Requests)
+    match /requests/{requestId} {
+      allow get: if isVerified() && isValidId(requestId) && (resource.data.userId == request.auth.uid || isAdmin());
+      allow list: if isVerified() && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(requestId)
+        && isValidRequestLog(incoming(), requestId)
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerified()
+        && isValidId(requestId)
+        && isValidRequestLog(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && isAdmin();
+
+      allow delete: if isVerified() && isValidId(requestId) && isAdmin();
+    }
+
+    // 5. Trusted Admin Registry
+    match /admins/{adminUid} {
+      allow get: if isVerified() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(adminUid)
+        && isValidAdminRole(incoming(), adminUid)
+        && incoming().grantedAt == request.time
+        && isAdmin();
+
+      allow update: if isVerified()
+        && isValidId(adminUid)
+        && isValidAdminRole(incoming(), adminUid)
+        && incoming().uid == existing().uid
+        && incoming().grantedAt == existing().grantedAt
+        && isAdmin();
+
+      allow delete: if isVerified() && isValidId(adminUid) && isAdmin();
+    }
+  }
+}

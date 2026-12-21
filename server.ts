@@ -9,6 +9,7 @@ import {
   generateImagePayload,
   generateMusicPayload,
   generateVideoPayload,
+  streamChatReply,
   type ChatHistoryTurn,
 } from './server/ai.ts';
 import {
@@ -23,6 +24,7 @@ import {
   getUsersList,
   initDatabase,
   logRequest,
+  upsertRegisteredUser,
   type RequestChannel,
 } from './server/db.ts';
 
@@ -62,6 +64,37 @@ async function startServer() {
       database: process.env.DATABASE_URL?.trim() ? 'postgresql' : 'local-store',
       mediaWorkerConnected: Boolean(process.env.MEDIA_WORKER_URL?.trim()),
     });
+  });
+
+  // Sync authenticated Google user profile to server DB (PostgreSQL / local store)
+  app.post('/api/users/sync', async (req, res) => {
+    const body = req.body as {
+      userId?: unknown;
+      username?: unknown;
+      email?: unknown;
+      photoURL?: unknown;
+      channel?: unknown;
+    };
+    const userId = typeof body.userId === 'string' ? body.userId.trim().slice(0, 128) : '';
+    const username = typeof body.username === 'string' ? body.username.trim().slice(0, 120) : '';
+    if (!userId || !username) {
+      res.status(400).json({ error: 'Не указаны userId и username.' });
+      return;
+    }
+    const email = typeof body.email === 'string' ? body.email.trim().slice(0, 200) : undefined;
+    const photoURL = typeof body.photoURL === 'string' ? body.photoURL.trim().slice(0, 500) : undefined;
+    try {
+      await upsertRegisteredUser({
+        userId,
+        username,
+        email,
+        photoURL,
+        channel: normalizeChannel(body.channel),
+      });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Не удалось сохранить профиль на сервере.' });
+    }
   });
 
   // Safe proxy for locally generated image/music/video files from Ubuntu media-worker
@@ -110,11 +143,18 @@ async function startServer() {
       channel?: unknown;
       userId?: unknown;
       username?: unknown;
+      personalization?: {
+        displayName?: string;
+        bio?: string;
+        customInstructions?: string;
+        responseStyle?: string;
+        preferredLanguage?: string;
+      };
     };
 
     const message = typeof body.message === 'string' ? body.message.trim() : '';
     if (!message || message.length > 8000) {
-      res.status(400).json({ error: 'Сообщение должно содержать от 1 до 8000 символов.' });
+      res.status(400).json({ error: 'Message must be between 1 and 8000 characters.' });
       return;
     }
 
@@ -130,7 +170,7 @@ async function startServer() {
           .slice(-10)
       : [];
 
-    const depth = typeof body.depth === 'string' ? body.depth : 'detailed';
+    const depth = typeof body.depth === 'string' ? body.depth : 'pro';
     const channel = normalizeChannel(body.channel);
     const userId =
       typeof body.userId === 'string' && body.userId.trim()
@@ -143,11 +183,16 @@ async function startServer() {
           ? '@telegram_user'
           : channel === 'api'
             ? 'API Client'
-            : 'Веб-пользователь';
+            : 'Web User';
 
     const started = Date.now();
     try {
-      const { reply, engine } = await generateChatReply({ message, history, depth });
+      const { reply, engine } = await generateChatReply({
+        message,
+        history,
+        depth,
+        personalization: body.personalization,
+      });
       const latencyMs = Date.now() - started;
 
       await logRequest({
@@ -178,6 +223,139 @@ async function startServer() {
         status: 'error',
       }).catch(() => undefined);
       res.status(500).json({ error: errMsg });
+    }
+  });
+
+  // Real-time SSE Streaming Chat API (GPT-style token streaming)
+  app.post('/api/v1/chat/stream', async (req, res) => {
+    if (!checkExternalApiKey(req)) {
+      res.status(401).json({ error: 'Неверный ключ доступа API (Bearer token).' });
+      return;
+    }
+
+    const body = req.body as {
+      message?: unknown;
+      history?: unknown;
+      depth?: unknown;
+      channel?: unknown;
+      userId?: unknown;
+      username?: unknown;
+      email?: unknown;
+      personalization?: {
+        displayName?: string;
+        bio?: string;
+        customInstructions?: string;
+        responseStyle?: string;
+        preferredLanguage?: string;
+      };
+    };
+
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!message || message.length > 8000) {
+      res.status(400).json({ error: 'Message must be between 1 and 8000 characters.' });
+      return;
+    }
+
+    const history: ChatHistoryTurn[] = Array.isArray(body.history)
+      ? body.history
+          .filter(
+            (h): h is ChatHistoryTurn =>
+              Boolean(h) &&
+              typeof h === 'object' &&
+              ((h as ChatHistoryTurn).role === 'user' || (h as ChatHistoryTurn).role === 'assistant') &&
+              typeof (h as ChatHistoryTurn).text === 'string'
+          )
+          .slice(-10)
+      : [];
+
+    const depth = typeof body.depth === 'string' ? body.depth : 'pro';
+    const channel = normalizeChannel(body.channel);
+    const userId =
+      typeof body.userId === 'string' && body.userId.trim()
+        ? body.userId.trim().slice(0, 128)
+        : `${channel}_guest`;
+    const username =
+      typeof body.username === 'string' && body.username.trim()
+        ? body.username.trim().slice(0, 120)
+        : 'WQSW User';
+    const email =
+      typeof body.email === 'string' && body.email.trim()
+        ? body.email.trim().slice(0, 200)
+        : undefined;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const started = Date.now();
+    let firstTokenMs: number | null = null;
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
+    try {
+      const { fullText, engine } = await streamChatReply(
+        { message, history, depth, personalization: body.personalization },
+        (delta) => {
+          if (clientClosed) return;
+          if (firstTokenMs === null) {
+            firstTokenMs = Date.now() - started;
+          }
+          res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+        },
+        (thought) => {
+          if (clientClosed) return;
+          res.write(`data: ${JSON.stringify({ thought })}\n\n`);
+        }
+      );
+
+      const latencyMs = Date.now() - started;
+      await logRequest({
+        id: crypto.randomUUID(),
+        userId,
+        username,
+        email,
+        channel,
+        type: 'chat',
+        prompt: message,
+        responsePreview: fullText,
+        latencyMs,
+        status: 'ok',
+      });
+
+      if (!clientClosed) {
+        res.write(
+          `data: ${JSON.stringify({
+            done: true,
+            engine,
+            latencyMs,
+            ttftMs: firstTokenMs ?? latencyMs,
+            thinkingMs: firstTokenMs ?? latencyMs,
+          })}\n\n`
+        );
+        res.end();
+      }
+    } catch (err) {
+      const latencyMs = Date.now() - started;
+      const errMsg = err instanceof Error ? err.message : 'Ошибка потоковой генерации.';
+      await logRequest({
+        id: crypto.randomUUID(),
+        userId,
+        username,
+        email,
+        channel,
+        type: 'chat',
+        prompt: message,
+        responsePreview: errMsg,
+        latencyMs,
+        status: 'error',
+      }).catch(() => undefined);
+      if (!clientClosed) {
+        res.write(`data: ${JSON.stringify({ error: errMsg })}\n\n`);
+        res.end();
+      }
     }
   });
 
@@ -429,7 +607,10 @@ async function startServer() {
 
   if (!isProd || !fs.existsSync(distDir)) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

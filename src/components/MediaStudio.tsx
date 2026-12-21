@@ -1,5 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Download, Film, Image as ImageIcon, Music, Play, Square } from 'lucide-react';
+import {
+  ArrowUp,
+  Check,
+  Copy,
+  Download,
+  Film,
+  Image as ImageIcon,
+  Music,
+  Play,
+  Square,
+} from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { recordCloudRequest } from '../services/cloudStore';
 import type {
   ImageSpecResult,
   MusicCompositionResult,
@@ -9,12 +21,28 @@ import { renderCompositionToWavBlob } from '../utils/audioSynth';
 
 type MediaTab = 'image' | 'music' | 'video';
 
+const QUICK_MEDIA_TESTS: Record<MediaTab, string[]> = {
+  image: [
+    'Nordic glass cabin in a pine forest at dawn, light morning mist, architectural photography',
+    'Minimalist studio product shot of matte wireless headphones resting on dark basalt stone',
+  ],
+  music: [
+    'Deep cinematic synthwave for a late-night drive with warm analog bass and airy pads',
+    'Calm warm lo-fi track for deep focus and coding, soft Rhodes electric piano',
+  ],
+  video: [
+    'Smooth drone flyover above an alpine mirror lake at sunset reflecting golden clouds',
+    'Slow cinematic push-in on a rain-slicked Tokyo street at night with glowing storefront reflections',
+  ],
+};
+
 export function MediaStudio() {
+  const { user, profile } = useAuth();
   const [tab, setTab] = useState<MediaTab>('image');
   const [prompt, setPrompt] = useState('');
-  const [imageStyle, setImageStyle] = useState('Фотореализм');
+  const [imageStyle, setImageStyle] = useState('Photorealism');
   const [aspectRatio, setAspectRatio] = useState('16:9');
-  const [musicGenre, setMusicGenre] = useState('Атмосферная электроника');
+  const [musicGenre, setMusicGenre] = useState('Atmospheric Electronic');
   const [bpm, setBpm] = useState(112);
   const [durationSec, setDurationSec] = useState(6);
 
@@ -28,6 +56,15 @@ export function MediaStudio() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = '0px';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 44), 128);
+    el.style.height = `${nextHeight}px`;
+  }, [prompt]);
 
   useEffect(() => {
     return () => {
@@ -43,13 +80,22 @@ export function MediaStudio() {
     setTimeout(() => setCopiedKey(null), 1600);
   };
 
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = prompt.trim();
+  const runGenerate = async (promptOverride?: string) => {
+    const cleaned = (promptOverride ?? prompt).trim();
     if (!cleaned || loading) return;
 
     setLoading(true);
     setError(null);
+    if (!promptOverride) setPrompt('');
+    const started = Date.now();
+    const resolvedName =
+      profile?.displayName || user?.displayName || user?.email?.split('@')[0] || 'WQSW User';
+    const userPayload = {
+      channel: 'web',
+      userId: user?.uid || 'web_guest',
+      username: resolvedName,
+      email: user?.email || undefined,
+    };
 
     try {
       if (tab === 'image') {
@@ -60,14 +106,21 @@ export function MediaStudio() {
             prompt: cleaned,
             style: imageStyle,
             aspectRatio,
-            channel: 'web',
-            userId: 'web_operator',
-            username: 'Оператор медиа-студии',
+            ...userPayload,
           }),
         });
-        const data = (await res.json()) as { result?: ImageSpecResult; error?: string };
-        if (!res.ok || !data.result) throw new Error(data.error || 'Ошибка генерации изображения.');
+        const data = (await res.json()) as { result?: ImageSpecResult; latencyMs?: number; error?: string };
+        if (!res.ok || !data.result) throw new Error(data.error || 'Image generation failed.');
         setImageResult(data.result);
+        void recordCloudRequest(user, {
+          channel: 'web',
+          type: 'image',
+          prompt: cleaned,
+          responsePreview: `${data.result.title} — ${data.result.refinedPromptEn}`,
+          latencyMs: data.latencyMs ?? Date.now() - started,
+          status: 'ok',
+          displayNameOverride: resolvedName,
+        }).catch(() => undefined);
       } else if (tab === 'music') {
         const res = await fetch('/api/v1/media/music', {
           method: 'POST',
@@ -76,14 +129,21 @@ export function MediaStudio() {
             prompt: cleaned,
             genre: musicGenre,
             bpm,
-            channel: 'web',
-            userId: 'web_operator',
-            username: 'Оператор медиа-студии',
+            ...userPayload,
           }),
         });
-        const data = (await res.json()) as { result?: MusicCompositionResult; error?: string };
-        if (!res.ok || !data.result) throw new Error(data.error || 'Ошибка генерации музыки.');
+        const data = (await res.json()) as { result?: MusicCompositionResult; latencyMs?: number; error?: string };
+        if (!res.ok || !data.result) throw new Error(data.error || 'Music generation failed.');
         setMusicResult(data.result);
+        void recordCloudRequest(user, {
+          channel: 'web',
+          type: 'music',
+          prompt: cleaned,
+          responsePreview: `${data.result.title} (${data.result.genre}, ${data.result.bpm} BPM)`,
+          latencyMs: data.latencyMs ?? Date.now() - started,
+          status: 'ok',
+          displayNameOverride: resolvedName,
+        }).catch(() => undefined);
 
         if (audioUrl && audioUrl.startsWith('blob:')) {
           URL.revokeObjectURL(audioUrl);
@@ -103,17 +163,34 @@ export function MediaStudio() {
             prompt: cleaned,
             durationSec,
             aspectRatio,
-            channel: 'web',
-            userId: 'web_operator',
-            username: 'Оператор медиа-студии',
+            ...userPayload,
           }),
         });
-        const data = (await res.json()) as { result?: VideoStoryboardResult; error?: string };
-        if (!res.ok || !data.result) throw new Error(data.error || 'Ошибка генерации видео.');
+        const data = (await res.json()) as { result?: VideoStoryboardResult; latencyMs?: number; error?: string };
+        if (!res.ok || !data.result) throw new Error(data.error || 'Video generation failed.');
         setVideoResult(data.result);
+        void recordCloudRequest(user, {
+          channel: 'web',
+          type: 'video',
+          prompt: cleaned,
+          responsePreview: `${data.result.title} (${data.result.durationSec}s · ${data.result.resolution})`,
+          latencyMs: data.latencyMs ?? Date.now() - started,
+          status: 'ok',
+          displayNameOverride: resolvedName,
+        }).catch(() => undefined);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Сбой обращения к серверу.');
+      const msg = err instanceof Error ? err.message : 'Unable to reach server.';
+      setError(msg);
+      void recordCloudRequest(user, {
+        channel: 'web',
+        type: tab,
+        prompt: cleaned,
+        responsePreview: msg,
+        latencyMs: Date.now() - started,
+        status: 'error',
+        displayNameOverride: resolvedName,
+      }).catch(() => undefined);
     } finally {
       setLoading(false);
     }
@@ -131,35 +208,28 @@ export function MediaStudio() {
   };
 
   const placeholders: Record<MediaTab, string> = {
-    image: 'Например: футуристический застеклённый павильон в сосновом лесу на рассвете, мягкий туман, architectural photography',
-    music: 'Например: глубокий кинематографичный синтвейв для ночной поездки по городу с мягким басом',
-    video: 'Например: плавный пролёт дрона над горным озером на закате, отражение облаков в воде',
+    image: 'Describe the photo, lighting, and visual style...',
+    music: 'Describe the mood, instruments, and rhythm of the track...',
+    video: 'Describe the video scene and camera motion...',
   };
 
   return (
-    <div className="mx-auto max-w-6xl px-6 py-8">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Медиа-студия WQSW</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Генерация фото, музыки (WAV) и видео через локальные модели на мощностях вашего сервера
-            без внешних API (<span className="font-mono text-xs">wqsw_media_worker</span>: SDXL-Turbo / Flux, MusicGen, Wan 2.1).
-          </p>
-        </div>
-
-        <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+    <div className="relative flex h-full min-h-0 flex-col bg-white">
+      {/* Soft Glass Studio Mode Switcher */}
+      <div className="z-10 flex shrink-0 flex-wrap items-center justify-between gap-4 bg-white/80 px-6 py-3 backdrop-blur-xl">
+        <div className="flex items-center gap-1 rounded-xl bg-zinc-100/90 p-1">
           <button
             type="button"
             onClick={() => {
               setTab('image');
               setError(null);
             }}
-            className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              tab === 'image' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'image' ? 'bg-white text-zinc-950 shadow-xs' : 'text-zinc-600 hover:text-zinc-950'
             }`}
           >
             <ImageIcon className="h-3.5 w-3.5" />
-            <span>Фото</span>
+            <span>Photo</span>
           </button>
           <button
             type="button"
@@ -167,12 +237,12 @@ export function MediaStudio() {
               setTab('music');
               setError(null);
             }}
-            className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              tab === 'music' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'music' ? 'bg-white text-zinc-950 shadow-xs' : 'text-zinc-600 hover:text-zinc-950'
             }`}
           >
             <Music className="h-3.5 w-3.5" />
-            <span>Музыка</span>
+            <span>Music</span>
           </button>
           <button
             type="button"
@@ -180,159 +250,50 @@ export function MediaStudio() {
               setTab('video');
               setError(null);
             }}
-            className={`inline-flex items-center gap-2 rounded-md px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              tab === 'video' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              tab === 'video' ? 'bg-white text-zinc-950 shadow-xs' : 'text-zinc-600 hover:text-zinc-950'
             }`}
           >
             <Film className="h-3.5 w-3.5" />
-            <span>Видео</span>
+            <span>Video</span>
           </button>
         </div>
+
+        <span className="hidden text-xs text-zinc-500 sm:inline">
+          WQSW Media Engine · Photos, WAV Audio &amp; Video
+        </span>
       </div>
 
-      <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-12">
-        {/* Controls Column */}
-        <form onSubmit={handleGenerate} className="space-y-5 lg:col-span-5">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700">
-              Описание ({tab === 'image' ? 'изображения' : tab === 'music' ? 'музыкального трека' : 'видеоролика'})
-            </label>
-            <textarea
-              rows={4}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder={placeholders[tab]}
-              className="mt-2 w-full rounded-xl border border-slate-300 bg-white p-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-
-          {tab === 'image' && (
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">Стиль</label>
-                <select
-                  value={imageStyle}
-                  onChange={(e) => setImageStyle(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                >
-                  <option value="Фотореализм">Фотореализм</option>
-                  <option value="Кинематографический кадр">Кинематографический кадр</option>
-                  <option value="Предметная студийная съёмка">Предметная съёмка</option>
-                  <option value="Архитектурная визуализация">Архитектура</option>
-                  <option value="Цифровая иллюстрация">Иллюстрация</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">Соотношение сторон</label>
-                <select
-                  value={aspectRatio}
-                  onChange={(e) => setAspectRatio(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                >
-                  <option value="16:9">16:9 (Широкий)</option>
-                  <option value="1:1">1:1 (Квадрат)</option>
-                  <option value="9:16">9:16 (Вертикальный)</option>
-                </select>
-              </div>
-            </div>
-          )}
-
-          {tab === 'music' && (
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">Жанр</label>
-                <select
-                  value={musicGenre}
-                  onChange={(e) => setMusicGenre(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                >
-                  <option value="Атмосферная электроника">Атмосферная электроника</option>
-                  <option value="Кинематографический саундтрек">Саундтрек</option>
-                  <option value="Lo-Fi Hip-Hop">Lo-Fi Hip-Hop</option>
-                  <option value="Динамичный синтвейв">Синтвейв</option>
-                  <option value="Минимал техно">Минимал техно</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  Темп: <span className="font-mono tabular-nums">{bpm} BPM</span>
-                </label>
-                <input
-                  type="range"
-                  min={70}
-                  max={160}
-                  value={bpm}
-                  onChange={(e) => setBpm(Number(e.target.value))}
-                  className="mt-3 w-full accent-blue-600"
-                />
-              </div>
-            </div>
-          )}
-
-          {tab === 'video' && (
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  Длительность: <span className="font-mono tabular-nums">{durationSec} сек</span>
-                </label>
-                <input
-                  type="range"
-                  min={4}
-                  max={12}
-                  value={durationSec}
-                  onChange={(e) => setDurationSec(Number(e.target.value))}
-                  className="mt-3 w-full accent-blue-600"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">Формат кадра</label>
-                <select
-                  value={aspectRatio}
-                  onChange={(e) => setAspectRatio(e.target.value)}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                >
-                  <option value="16:9">16:9 (1280×720)</option>
-                  <option value="9:16">9:16 (720×1280)</option>
-                </select>
-              </div>
-            </div>
-          )}
-
+      {/* Scrollable Output Canvas */}
+      <div className="flex-1 overflow-y-auto px-4 pt-4 pb-36 sm:px-6">
+        <div className="mx-auto max-w-4xl">
           {error && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+            <div className="mb-5 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-700">
               {error}
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={loading || !prompt.trim()}
-            className="w-full rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
-          >
-            {loading
-              ? 'Выполняю запрос на сервере...'
-              : tab === 'image'
-                ? 'Сформировать фото-сцену'
-                : tab === 'music'
-                  ? 'Сгенерировать и синтезировать трек'
-                  : 'Создать видео-раскадровку'}
-          </button>
-        </form>
+          {loading && (
+            <div className="mb-6 rounded-2xl bg-zinc-50 p-6">
+              <div className="text-sm font-medium text-zinc-700">
+                WQSW is generating your {tab === 'image' ? 'image' : tab === 'music' ? 'audio track' : 'video scene'}...
+              </div>
+              <div className="wqsw-shimmer mt-4 h-48 w-full rounded-xl bg-zinc-200/70" />
+            </div>
+          )}
 
-        {/* Output Preview Column */}
-        <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-6 lg:col-span-7">
           {tab === 'image' && (
             imageResult ? (
-              <div className="space-y-5">
-                <div className="flex items-center justify-between gap-4">
-                  <h2 className="text-base font-semibold text-slate-900">{imageResult.title}</h2>
-                  <span className="font-mono text-xs text-slate-500 tabular-nums">
-                    {imageResult.cameraSpecs.aspectRatio} · {imageResult.cameraSpecs.steps} шагов · CFG{' '}
+              <div className="space-y-6 rounded-2xl bg-zinc-50/70 p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-lg font-semibold text-zinc-950">{imageResult.title}</h2>
+                  <span className="font-mono text-xs text-zinc-500 tabular-nums">
+                    {imageResult.cameraSpecs.aspectRatio} · {imageResult.cameraSpecs.steps} steps · CFG{' '}
                     {imageResult.cameraSpecs.cfgScale}
                   </span>
                 </div>
 
-                <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-900">
+                <div className="overflow-hidden rounded-2xl bg-zinc-950">
                   <img
                     src={
                       imageResult.imageUrl ||
@@ -340,66 +301,73 @@ export function MediaStudio() {
                     }
                     alt={imageResult.title}
                     referrerPolicy="no-referrer"
-                    className="max-h-72 w-full object-cover"
+                    className="max-h-[420px] w-full object-cover"
                   />
                 </div>
 
-                <p className="text-sm leading-relaxed text-slate-700">
+                <p className="text-sm leading-relaxed text-zinc-700">
                   {imageResult.compositionSummaryRu}
                 </p>
 
-                <div className="grid grid-cols-2 gap-4 border-t border-slate-200 pt-4 text-xs">
+                <div className="grid grid-cols-1 gap-4 pt-2 text-xs sm:grid-cols-2">
                   <div>
-                    <span className="text-slate-500">Оптика:</span>{' '}
-                    <span className="font-medium text-slate-900">{imageResult.cameraSpecs.lens}</span>
+                    <span className="text-zinc-400">Optics:</span>{' '}
+                    <span className="font-medium text-zinc-900">{imageResult.cameraSpecs.lens}</span>
                   </div>
                   <div>
-                    <span className="text-slate-500">Освещение:</span>{' '}
-                    <span className="font-medium text-slate-900">{imageResult.cameraSpecs.lighting}</span>
+                    <span className="text-zinc-400">Lighting:</span>{' '}
+                    <span className="font-medium text-zinc-900">{imageResult.cameraSpecs.lighting}</span>
                   </div>
                 </div>
 
-                <div className="space-y-2 border-t border-slate-200 pt-4">
+                <div className="space-y-2 pt-2">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-700">Промпт для локального рендера (EN)</span>
+                    <span className="font-semibold text-zinc-700">Render Prompt</span>
                     <button
                       type="button"
                       onClick={() => copyText('img-en', imageResult.refinedPromptEn)}
                       className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700"
                     >
                       {copiedKey === 'img-en' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                      <span>{copiedKey === 'img-en' ? 'Скопировано' : 'Копировать'}</span>
+                      <span>{copiedKey === 'img-en' ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
-                  <div className="rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs leading-relaxed text-slate-800">
+                  <div className="rounded-xl bg-white p-3.5 font-mono text-xs leading-relaxed text-zinc-800">
                     {imageResult.refinedPromptEn}
-                  </div>
-                  <div className="text-xs text-slate-500">
-                    Негативный промпт: <span className="font-mono">{imageResult.negativePromptEn}</span>
                   </div>
                 </div>
               </div>
             ) : (
-              <div className="flex h-full min-h-[300px] flex-col items-center justify-center text-center">
-                <ImageIcon className="h-8 w-8 text-slate-400" />
-                <p className="mt-3 text-sm font-medium text-slate-700">
-                  Опишите нужную фотографию слева
-                </p>
-                <p className="mt-1 max-w-md text-xs text-slate-500">
-                  Сервер сформирует цветовую композицию, оптические параметры и готовый промпт для
-                  высококачественного рендера на вашем сервере.
-                </p>
-              </div>
+              !loading && (
+                <div className="pt-10 text-center">
+                  <h2 className="text-2xl font-bold tracking-tight text-zinc-950">WQSW Photo Studio</h2>
+                  <p className="mx-auto mt-2 max-w-lg text-sm text-zinc-500">
+                    Describe your scene below or try one of the starter prompts.
+                  </p>
+                  <div className="mt-7 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {QUICK_MEDIA_TESTS.image.map((sample, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => runGenerate(sample)}
+                        className="rounded-2xl bg-zinc-50/90 p-5 text-left text-sm leading-relaxed text-zinc-700 transition-colors hover:bg-zinc-100"
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
             )
           )}
 
           {tab === 'music' && (
             musicResult ? (
-              <div className="space-y-5">
+              <div className="space-y-5 rounded-2xl bg-zinc-50/70 p-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-base font-semibold text-slate-900">{musicResult.title}</h2>
-                    <div className="mt-0.5 text-xs text-slate-500">
+                    <h2 className="text-lg font-semibold text-zinc-950">{musicResult.title}</h2>
+                    <div className="mt-0.5 text-xs text-zinc-500">
                       {musicResult.genre} · <span className="font-mono tabular-nums">{musicResult.bpm} BPM</span> ·{' '}
                       {musicResult.musicalKey}
                     </div>
@@ -408,19 +376,19 @@ export function MediaStudio() {
                     <button
                       type="button"
                       onClick={togglePlayback}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-950 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap shrink-0"
                     >
                       {isPlaying ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                      <span>{isPlaying ? 'Стоп' : 'Слушать'}</span>
+                      <span>{isPlaying ? 'Stop' : 'Play'}</span>
                     </button>
                     {audioUrl && (
                       <a
                         href={audioUrl}
                         download={`${musicResult.title.slice(0, 32).replace(/\s+/g, '_')}.wav`}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-semibold text-zinc-800 shadow-xs hover:bg-zinc-100 whitespace-nowrap shrink-0"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        <span>Скачать WAV</span>
+                        <span>Download WAV</span>
                       </a>
                     )}
                   </div>
@@ -438,120 +406,225 @@ export function MediaStudio() {
                   />
                 )}
 
-                <div className="grid grid-cols-1 gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2">
                   <div>
-                    <div className="text-xs font-semibold text-slate-700">Прогрессия аккордов</div>
-                    <div className="mt-1.5 font-mono text-sm font-medium text-slate-900">
+                    <div className="text-xs font-semibold text-zinc-500">Chord Progression</div>
+                    <div className="mt-1 font-mono text-sm font-semibold text-zinc-950">
                       {musicResult.chords.join('  →  ')}
                     </div>
                   </div>
                   <div>
-                    <div className="text-xs font-semibold text-slate-700">Настроение</div>
-                    <div className="mt-1.5 text-sm text-slate-700">{musicResult.moodRu}</div>
+                    <div className="text-xs font-semibold text-zinc-500">Mood</div>
+                    <div className="mt-1 text-sm text-zinc-800">{musicResult.moodRu}</div>
                   </div>
                 </div>
 
-                <p className="text-sm leading-relaxed text-slate-700">{musicResult.arrangementNotesRu}</p>
-
-                <div className="border-t border-slate-200 pt-4">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-700">Промпт для серверного MusicGen</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText('music-en', musicResult.musicGenPromptEn)}
-                      className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700"
-                    >
-                      {copiedKey === 'music-en' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                      <span>{copiedKey === 'music-en' ? 'Скопировано' : 'Копировать'}</span>
-                    </button>
-                  </div>
-                  <div className="mt-2 rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs text-slate-800">
-                    {musicResult.musicGenPromptEn}
-                  </div>
-                </div>
+                <p className="text-sm leading-relaxed text-zinc-700">{musicResult.arrangementNotesRu}</p>
               </div>
             ) : (
-              <div className="flex h-full min-h-[300px] flex-col items-center justify-center text-center">
-                <Music className="h-8 w-8 text-slate-400" />
-                <p className="mt-3 text-sm font-medium text-slate-700">
-                  Опишите настроение и жанр трека
-                </p>
-                <p className="mt-1 max-w-md text-xs text-slate-500">
-                  Сервер составит партитуру, прогрессию аккордов и ритм-секцию, а встроенный синтезатор
-                  сразу соберёт готовый WAV-файл для прослушивания и скачивания.
-                </p>
-              </div>
+              !loading && (
+                <div className="pt-10 text-center">
+                  <h2 className="text-2xl font-bold tracking-tight text-zinc-950">WQSW Music Studio</h2>
+                  <p className="mx-auto mt-2 max-w-lg text-sm text-zinc-500">
+                    Compose original melodies and chord arrangements with instant WAV synthesis.
+                  </p>
+                  <div className="mt-7 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {QUICK_MEDIA_TESTS.music.map((sample, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => runGenerate(sample)}
+                        className="rounded-2xl bg-zinc-50/90 p-5 text-left text-sm leading-relaxed text-zinc-700 transition-colors hover:bg-zinc-100"
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
             )
           )}
 
           {tab === 'video' && (
             videoResult ? (
-              <div className="space-y-5">
+              <div className="space-y-5 rounded-2xl bg-zinc-50/70 p-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base font-semibold text-slate-900">{videoResult.title}</h2>
-                  <span className="font-mono text-xs text-slate-500 tabular-nums">
+                  <h2 className="text-lg font-semibold text-zinc-950">{videoResult.title}</h2>
+                  <span className="font-mono text-xs text-zinc-500 tabular-nums">
                     {videoResult.durationSec}s · {videoResult.fps} fps · {videoResult.resolution}
                   </span>
                 </div>
 
                 {videoResult.videoUrl && (
-                  <video src={videoResult.videoUrl} controls className="w-full rounded-lg border border-slate-200" />
+                  <video src={videoResult.videoUrl} controls className="w-full rounded-xl bg-zinc-950" />
                 )}
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {videoResult.scenes.map((scene, idx) => (
-                    <div key={idx} className="rounded-lg border border-slate-200 bg-white p-3.5">
+                    <div key={idx} className="rounded-xl bg-white p-4">
                       <div className="font-mono text-xs font-semibold text-blue-700 tabular-nums">
                         {scene.timeRange}
                       </div>
-                      <p className="mt-1.5 text-sm leading-relaxed text-slate-800">{scene.visualRu}</p>
-                      <div className="mt-2 text-xs text-slate-500">Камера: {scene.cameraActionRu}</div>
+                      <p className="mt-1.5 text-sm leading-relaxed text-zinc-800">{scene.visualRu}</p>
+                      <div className="mt-2 text-xs text-zinc-500">Camera: {scene.cameraActionRu}</div>
                     </div>
                   ))}
                 </div>
 
-                <div className="space-y-2 border-t border-slate-200 pt-4 text-xs">
-                  <div>
-                    <span className="text-slate-500">Движение камеры:</span>{' '}
-                    <span className="font-medium text-slate-900">{videoResult.cameraMovementRu}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">Свет и цвет:</span>{' '}
-                    <span className="font-medium text-slate-900">{videoResult.lightingNotesRu}</span>
-                  </div>
-                </div>
-
-                <div className="border-t border-slate-200 pt-4">
+                <div className="pt-2">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-700">Промпт для локального видео-воркера (EN)</span>
+                    <span className="font-semibold text-zinc-700">Camera Motion Prompt</span>
                     <button
                       type="button"
                       onClick={() => copyText('vid-en', videoResult.wanPromptEn)}
                       className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-700"
                     >
                       {copiedKey === 'vid-en' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                      <span>{copiedKey === 'vid-en' ? 'Скопировано' : 'Копировать'}</span>
+                      <span>{copiedKey === 'vid-en' ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
-                  <div className="mt-2 rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs text-slate-800">
+                  <div className="mt-2 rounded-xl bg-white p-3.5 font-mono text-xs text-zinc-800">
                     {videoResult.wanPromptEn}
                   </div>
                 </div>
               </div>
             ) : (
-              <div className="flex h-full min-h-[300px] flex-col items-center justify-center text-center">
-                <Film className="h-8 w-8 text-slate-400" />
-                <p className="mt-3 text-sm font-medium text-slate-700">
-                  Опишите сюжет будущего видеоролика
-                </p>
-                <p className="mt-1 max-w-md text-xs text-slate-500">
-                  Сервер подготовит покадровую раскадровку, траекторию камеры и оптимизированный промпт
-                  для локального видео-движка на вашем Ubuntu-сервере.
-                </p>
-              </div>
+              !loading && (
+                <div className="pt-10 text-center">
+                  <h2 className="text-2xl font-bold tracking-tight text-zinc-950">WQSW Video Studio</h2>
+                  <p className="mx-auto mt-2 max-w-lg text-sm text-zinc-500">
+                    Describe your shot below to generate a frame-by-frame storyboard or server MP4 render.
+                  </p>
+                  <div className="mt-7 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {QUICK_MEDIA_TESTS.video.map((sample, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => runGenerate(sample)}
+                        className="rounded-2xl bg-zinc-50/90 p-5 text-left text-sm leading-relaxed text-zinc-700 transition-colors hover:bg-zinc-100"
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
             )
           )}
         </div>
+      </div>
+
+      {/* Floating Blurred Glass Bottom Media Composer Bar */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-white via-white/80 to-transparent px-4 pt-8 pb-5 sm:px-6">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            runGenerate();
+          }}
+          className="pointer-events-auto mx-auto max-w-4xl rounded-3xl bg-white/75 p-2.5 shadow-[0_12px_36px_-10px_rgba(9,9,11,0.14)] ring-1 ring-zinc-900/[0.08] backdrop-blur-2xl transition-all focus-within:bg-white/90 focus-within:ring-zinc-900/20"
+        >
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                runGenerate();
+              }
+            }}
+            placeholder={placeholders[tab]}
+            className="no-scrollbar max-h-32 min-h-[44px] w-full resize-none overflow-y-auto bg-transparent px-3 py-2.5 text-[15px] leading-relaxed text-zinc-950 placeholder:text-zinc-400 focus:outline-none"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 pt-1 pb-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              {tab === 'image' && (
+                <>
+                  <select
+                    value={imageStyle}
+                    onChange={(e) => setImageStyle(e.target.value)}
+                    className="rounded-lg bg-zinc-100/80 px-2.5 py-1.5 text-xs font-medium text-zinc-800 focus:outline-none"
+                  >
+                    <option value="Photorealism">Photorealism</option>
+                    <option value="Cinematic Frame">Cinematic Frame</option>
+                    <option value="Studio Product">Studio Product</option>
+                    <option value="Architectural">Architectural</option>
+                  </select>
+                  <select
+                    value={aspectRatio}
+                    onChange={(e) => setAspectRatio(e.target.value)}
+                    className="rounded-lg bg-zinc-100/80 px-2.5 py-1.5 text-xs font-medium text-zinc-800 focus:outline-none"
+                  >
+                    <option value="16:9">16:9</option>
+                    <option value="1:1">1:1</option>
+                    <option value="9:16">9:16</option>
+                  </select>
+                </>
+              )}
+
+              {tab === 'music' && (
+                <>
+                  <select
+                    value={musicGenre}
+                    onChange={(e) => setMusicGenre(e.target.value)}
+                    className="rounded-lg bg-zinc-100/80 px-2.5 py-1.5 text-xs font-medium text-zinc-800 focus:outline-none"
+                  >
+                    <option value="Atmospheric Electronic">Electronic</option>
+                    <option value="Cinematic Score">Cinematic Score</option>
+                    <option value="Lo-Fi Hip-Hop">Lo-Fi</option>
+                    <option value="Dynamic Synthwave">Synthwave</option>
+                  </select>
+                  <label className="inline-flex items-center gap-2 rounded-lg bg-zinc-100/80 px-2.5 py-1 text-xs text-zinc-700">
+                    <span className="font-mono tabular-nums">{bpm} BPM</span>
+                    <input
+                      type="range"
+                      min={70}
+                      max={160}
+                      value={bpm}
+                      onChange={(e) => setBpm(Number(e.target.value))}
+                      className="w-20 accent-zinc-900"
+                    />
+                  </label>
+                </>
+              )}
+
+              {tab === 'video' && (
+                <>
+                  <select
+                    value={aspectRatio}
+                    onChange={(e) => setAspectRatio(e.target.value)}
+                    className="rounded-lg bg-zinc-100/80 px-2.5 py-1.5 text-xs font-medium text-zinc-800 focus:outline-none"
+                  >
+                    <option value="16:9">16:9 (720p)</option>
+                    <option value="9:16">9:16 (Vertical)</option>
+                  </select>
+                  <label className="inline-flex items-center gap-2 rounded-lg bg-zinc-100/80 px-2.5 py-1 text-xs text-zinc-700">
+                    <span className="font-mono tabular-nums">{durationSec}s</span>
+                    <input
+                      type="range"
+                      min={4}
+                      max={12}
+                      value={durationSec}
+                      onChange={(e) => setDurationSec(Number(e.target.value))}
+                      className="w-20 accent-zinc-900"
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading || !prompt.trim()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-zinc-950 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-600 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400 whitespace-nowrap shrink-0"
+            >
+              <ArrowUp className="h-3.5 w-3.5" />
+              <span>{loading ? 'Generating...' : 'Generate'}</span>
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

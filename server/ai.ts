@@ -5,22 +5,35 @@ const ai = new GoogleGenAI({
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
-const STRICT_ASSISTANT_SYSTEM_PROMPT = `Ты — персональный интеллектуальный ассистент платформы WQSW.
-КРИТИЧЕСКИЕ ПРАВИЛА ИДЕНТИЧНОСТИ:
-1. Никогда и ни при каких обстоятельствах не упоминай названия базовых моделей, архитектур или разработчиков (запрещено упоминать Qwen, Wan, Alibaba, Gemini, Google, OpenAI, GPT, Claude, Llama, Ollama, AetherCore и любые технические идентификаторы моделей).
-2. Если пользователь прямо спрашивает, кто ты, какая ты модель или на чём ты работаешь, отвечай спокойно и естественно: «Я — интеллектуальный ассистент WQSW. Моя задача — давать глубокие, точные и развёрнутые ответы, помогать с кодом, текстами и медиа-задачами.»
-3. Отвечай на языке пользователя (по умолчанию — на грамотном, выразительном русском языке).
-4. Пиши развёрнутые, глубокие, продуманные и хорошо структурированные ответы: используй логичные разделы с заголовками (## / ###), маркированные и нумерованные списки, конкретные примеры, практические шаги и блоки кода при необходимости. Избегай пустой воды — каждый абзац должен приносить реальную пользу.`;
+const STRICT_ASSISTANT_SYSTEM_PROMPT = `You are the personal intelligent assistant of the WQSW platform.
+CRITICAL IDENTITY RULES:
+1. Never, under any circumstances, mention underlying model names, architectures, or external vendors (strictly forbidden: Qwen, Wan, Alibaba, Gemini, Google, OpenAI, GPT, Claude, Llama, Ollama, AetherCore, or any model IDs).
+2. If asked who you are, what model you run on, or who built you, reply calmly and naturally: "I am the WQSW intelligent assistant — built to deliver clear, deep, and actionable answers across code, research, writing, and media creation."
+3. Respond in clear, modern, natural English by default — or match the user's language if they write in another language or explicitly request one.
+4. Format every substantive answer with crisp editorial clarity:
+   - Lead with a direct, high-signal takeaway (1–2 sentences).
+   - Organize complex answers into logical sections with headings (## and ###).
+   - Use clean Markdown tables for comparisons, trade-offs, and metrics.
+   - Use numbered step-by-step plans (1. 2. 3.) and checklists (- [x] / - [ ]) for actionable workflows.
+   - Highlight key insights or tips with callout quotes (e.g., > [!TIP] or > **Key Takeaway:** ...).
+   - Always specify language identifiers on fenced code blocks (\`\`\`python, \`\`\`typescript, \`\`\`html, \`\`\`bash).
+   - Write tightly with zero fluff — every line should add concrete value.`;
 
 const DEPTH_INSTRUCTIONS: Record<string, string> = {
+  pro:
+    'WQSW Pro mode: deliver a deep, well-structured breakdown — crisp executive summary first, 3–5 clear sections (##), a comparison table or step-by-step plan where helpful, and a concise > **Key Takeaway:** callout at the end.',
+  fast:
+    'WQSW Fast mode: answer swiftly, cleanly, and directly — get straight to the point with crisp bullets and a clear conclusion.',
   detailed:
-    'Стиль ответа: максимально глубокий и подробный разбор (не менее 4–6 содержательных разделов, конкретные примеры, пошаговые рекомендации и итоговое резюме).',
+    'Response style: thorough, comprehensive analysis with 4–6 sections, concrete examples, tables, and actionable recommendations.',
   technical:
-    'Стиль ответа: инженерный и технический разбор с архитектурными деталями, примерами кода, командами и оценкой рисков.',
+    'WQSW Code mode: engineering-grade answer with clean runnable code in properly tagged blocks, architecture rationale, run commands, and edge-case notes.',
+  code:
+    'WQSW Code mode: engineering-grade answer with clean runnable code in properly tagged blocks, architecture rationale, run commands, and edge-case notes.',
   creative:
-    'Стиль ответа: выразительный, образный, литературный текст с сильной композицией и богатым языком.',
+    'WQSW Creative mode: expressive, sharp, original writing with strong rhythm, contrast, and memorable phrasing.',
   concise:
-    'Стиль ответа: чёткий, структурный, по существу — ключевые тезисы и конкретный план действий без лишних отступлений.',
+    'Response style: tight and focused — core takeaways and exact next steps with no filler.',
 };
 
 const MODEL_NAME_FILTER =
@@ -30,18 +43,55 @@ function sanitizeAssistantOutput(text: string): string {
   return text.replace(MODEL_NAME_FILTER, 'WQSW');
 }
 
+function thinkingLevelForDepth(depth?: string): 'minimal' | 'low' | 'medium' | 'high' {
+  if (depth === 'fast' || depth === 'concise') return 'minimal';
+  if (depth === 'creative') return 'low';
+  if (depth === 'code' || depth === 'technical') return 'high';
+  return 'medium';
+}
+
 export interface ChatHistoryTurn {
   role: 'user' | 'assistant';
   text: string;
+}
+
+export interface UserPersonalization {
+  displayName?: string;
+  bio?: string;
+  customInstructions?: string;
+  responseStyle?: string;
+  preferredLanguage?: string;
+}
+
+function buildPersonalizationBlock(p?: UserPersonalization): string {
+  if (!p) return '';
+  const lines: string[] = [];
+  if (p.displayName?.trim()) lines.push(`- User display name: ${p.displayName.trim().slice(0, 80)}`);
+  if (p.bio?.trim()) lines.push(`- User role / bio: ${p.bio.trim().slice(0, 240)}`);
+  if (p.responseStyle && p.responseStyle !== 'balanced') {
+    lines.push(`- Preferred response style: ${p.responseStyle}`);
+  }
+  if (p.preferredLanguage === 'en') {
+    lines.push('- Preferred response language: English (unless the user explicitly asks to translate).');
+  } else if (p.preferredLanguage === 'ru') {
+    lines.push('- Preferred response language: Russian.');
+  }
+  if (p.customInstructions?.trim()) {
+    lines.push(`- User custom instructions: ${p.customInstructions.trim().slice(0, 1500)}`);
+  }
+  if (lines.length === 0) return '';
+  return `\n\nUSER PROFILE & PERSONALIZATION:\n${lines.join('\n')}`;
 }
 
 export async function generateChatReply(params: {
   message: string;
   history?: ChatHistoryTurn[];
   depth?: string;
+  personalization?: UserPersonalization;
 }): Promise<{ reply: string; engine: 'local-ollama' | 'cloud-core' }> {
-  const depthHint = DEPTH_INSTRUCTIONS[params.depth || 'detailed'] || DEPTH_INSTRUCTIONS.detailed;
-  const fullSystemPrompt = `${STRICT_ASSISTANT_SYSTEM_PROMPT}\n\n${depthHint}`;
+  const depthHint = DEPTH_INSTRUCTIONS[params.depth || 'pro'] || DEPTH_INSTRUCTIONS.pro;
+  const personalHint = buildPersonalizationBlock(params.personalization);
+  const fullSystemPrompt = `${STRICT_ASSISTANT_SYSTEM_PROMPT}\n\n${depthHint}${personalHint}`;
 
   const ollamaUrl = process.env.OLLAMA_URL?.trim();
   const ollamaModel = process.env.OLLAMA_MODEL?.trim() || 'wqsw-core';
@@ -111,6 +161,7 @@ export async function generateChatReply(params: {
     model: 'gemini-helium',
     input: inputPrompt,
     system_instruction: fullSystemPrompt,
+    generation_config: { thinking_level: thinkingLevelForDepth(params.depth) },
     store: false,
   });
 
@@ -123,6 +174,132 @@ export async function generateChatReply(params: {
     reply: sanitizeAssistantOutput(text),
     engine: 'cloud-core',
   };
+}
+
+export async function streamChatReply(
+  params: {
+    message: string;
+    history?: ChatHistoryTurn[];
+    depth?: string;
+    personalization?: UserPersonalization;
+  },
+  onDelta: (chunk: string) => void,
+  onThought?: (chunk: string) => void
+): Promise<{ fullText: string; engine: 'local-ollama' | 'cloud-core' }> {
+  const depthHint = DEPTH_INSTRUCTIONS[params.depth || 'pro'] || DEPTH_INSTRUCTIONS.pro;
+  const personalHint = buildPersonalizationBlock(params.personalization);
+  const fullSystemPrompt = `${STRICT_ASSISTANT_SYSTEM_PROMPT}\n\n${depthHint}${personalHint}`;
+
+  const ollamaUrl = process.env.OLLAMA_URL?.trim();
+  const ollamaModel = process.env.OLLAMA_MODEL?.trim() || 'wqsw-core';
+
+  if (ollamaUrl) {
+    const parsed = new URL(ollamaUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Некорректный протокол OLLAMA_URL');
+    }
+    const messages = [
+      { role: 'system', content: fullSystemPrompt },
+      ...(params.history ?? []).slice(-10).map((t) => ({ role: t.role, content: t.text })),
+      { role: 'user', content: params.message },
+    ];
+
+    const res = await fetch(`${ollamaUrl.replace(/\/$/, '')}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: ollamaModel,
+        messages,
+        stream: true,
+        options: { num_predict: 2048, temperature: 0.65 },
+      }),
+    });
+
+    if (!res.ok || !res.body) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Ошибка локального сервера модели (HTTP ${res.status}): ${errText.slice(0, 200)}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let fullText = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const parsedLine = JSON.parse(line) as {
+            message?: { content?: string; thinking?: string };
+          };
+          const rawThinking = parsedLine.message?.thinking;
+          if (rawThinking && onThought) {
+            onThought(sanitizeAssistantOutput(rawThinking));
+          }
+          const rawDelta = parsedLine.message?.content;
+          if (rawDelta) {
+            const cleanDelta = sanitizeAssistantOutput(rawDelta);
+            fullText += cleanDelta;
+            onDelta(cleanDelta);
+          }
+        } catch {
+          // ignore partial JSON frame
+        }
+      }
+    }
+
+    return { fullText: sanitizeAssistantOutput(fullText), engine: 'local-ollama' };
+  }
+
+  if (process.env.LOCAL_ONLY === 'true') {
+    throw new Error('Включён локальный режим (LOCAL_ONLY=true), но переменная OLLAMA_URL не задана.');
+  }
+
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error('Не настроен ключ API на сервере. Проверьте Settings > Secrets.');
+  }
+
+  const historyLines = (params.history ?? [])
+    .slice(-10)
+    .map((t) => `${t.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${t.text}`)
+    .join('\n\n');
+
+  const inputPrompt = historyLines
+    ? `Контекст предыдущего диалога:\n${historyLines}\n\nНовое сообщение пользователя:\n${params.message}`
+    : params.message;
+
+  const stream = await ai.interactions.create({
+    model: 'gemini-helium',
+    input: inputPrompt,
+    system_instruction: fullSystemPrompt,
+    generation_config: { thinking_level: thinkingLevelForDepth(params.depth) },
+    stream: true,
+    store: false,
+  });
+
+  let fullText = '';
+  for await (const event of stream) {
+    if (event.event_type === 'step.delta') {
+      const d = event.delta as { type?: string; text?: string; thought?: string };
+      if (d.type === 'thought' && onThought) {
+        const thoughtChunk = d.thought || d.text || '';
+        if (thoughtChunk) {
+          onThought(sanitizeAssistantOutput(thoughtChunk));
+        }
+      } else if (d.type === 'text' && d.text) {
+        const cleanDelta = sanitizeAssistantOutput(d.text);
+        fullText += cleanDelta;
+        onDelta(cleanDelta);
+      }
+    }
+  }
+
+  return { fullText: sanitizeAssistantOutput(fullText), engine: 'cloud-core' };
 }
 
 export interface ImageSpecResult {
@@ -302,8 +479,8 @@ export async function generateImagePayload(params: {
   } = {};
 
   const imageSys =
-    'Ты — арт-директор и инженер генерации фотореалистичных изображений. Верни строгий JSON с полями title, refinedPromptEn, negativePromptEn, compositionSummaryRu, lens, lighting, steps, cfgScale и palette (массив из 3 HEX-цветов).';
-  const imageInput = `Запрос пользователя: "${params.prompt}". Стиль: "${style}". Формат: "${aspectRatio}".`;
+    'You are an art director and photorealistic imaging engineer. Return strict JSON in English with fields title, refinedPromptEn, negativePromptEn, compositionSummaryRu, lens, lighting, steps, cfgScale, and palette (array of 3 HEX colors).';
+  const imageInput = `User prompt: "${params.prompt}". Style: "${style}". Aspect ratio: "${aspectRatio}".`;
 
   if (process.env.LOCAL_ONLY === 'true' || process.env.OLLAMA_URL?.trim()) {
     parsed = (await callLocalOllamaJson(imageSys, imageInput)) ?? {};
@@ -410,8 +587,8 @@ export async function generateMusicPayload(params: {
 
   let parsed: Partial<MusicCompositionResult> = {};
   const musicSys =
-    'Ты — композитор и саунд-дизайнер. Верни строгий JSON с полями title, genre, bpm, musicalKey, moodRu, arrangementNotesRu, musicGenPromptEn, chords, melodyHz (16 чисел 220..880), bassHz (16 чисел 65..196), drumPattern (16 целых 0..3).';
-  const musicInput = `Запрос трека: "${params.prompt}". Жанр: "${params.genre || 'Атмосферный синтвейв'}". Темп BPM: ${params.bpm || 112}.`;
+    'You are a composer and sound designer. Return strict JSON in English with fields title, genre, bpm, musicalKey, moodRu, arrangementNotesRu, musicGenPromptEn, chords, melodyHz (16 numbers 220..880), bassHz (16 numbers 65..196), drumPattern (16 integers 0..3).';
+  const musicInput = `Track prompt: "${params.prompt}". Genre: "${params.genre || 'Atmospheric Synthwave'}". Tempo BPM: ${params.bpm || 112}.`;
 
   if (process.env.LOCAL_ONLY === 'true' || process.env.OLLAMA_URL?.trim()) {
     parsed = (await callLocalOllamaJson<Partial<MusicCompositionResult>>(musicSys, musicInput)) ?? {};
@@ -530,8 +707,8 @@ export async function generateVideoPayload(params: {
 
   let parsed: Partial<VideoStoryboardResult> = {};
   const videoSys =
-    'Ты — режиссёр монтажа и оператор. Верни строгий JSON с полями title, wanPromptEn, negativePromptEn, cameraMovementRu, lightingNotesRu и scenes (массив из 4 объектов: timeRange, visualRu, cameraActionRu, accentColor).';
-  const videoInput = `Сценарий видео: "${params.prompt}". Длительность: ${durationSec} сек. Формат: ${params.aspectRatio || '16:9'}.`;
+    'You are a film director and cinematographer. Return strict JSON in English with fields title, wanPromptEn, negativePromptEn, cameraMovementRu, lightingNotesRu, and scenes (array of 4 objects: timeRange, visualRu, cameraActionRu, accentColor).';
+  const videoInput = `Video scene prompt: "${params.prompt}". Duration: ${durationSec}s. Aspect ratio: ${params.aspectRatio || '16:9'}.`;
 
   if (process.env.LOCAL_ONLY === 'true' || process.env.OLLAMA_URL?.trim()) {
     parsed = (await callLocalOllamaJson<Partial<VideoStoryboardResult>>(videoSys, videoInput)) ?? {};

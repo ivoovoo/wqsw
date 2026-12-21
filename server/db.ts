@@ -8,6 +8,8 @@ export type RequestType = 'chat' | 'image' | 'music' | 'video';
 export interface UserRecord {
   id: string;
   username: string;
+  email?: string;
+  photoURL?: string;
   channel: RequestChannel;
   firstSeen: string;
   lastActive: string;
@@ -18,6 +20,7 @@ export interface RequestLog {
   id: string;
   userId: string;
   username: string;
+  email?: string;
   channel: RequestChannel;
   type: RequestType;
   prompt: string;
@@ -97,17 +100,22 @@ export async function initDatabase(): Promise<void> {
         CREATE TABLE IF NOT EXISTS users (
           id TEXT PRIMARY KEY,
           username TEXT NOT NULL,
+          email TEXT,
+          photo_url TEXT,
           channel TEXT NOT NULL,
           first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           last_active TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           request_count INTEGER NOT NULL DEFAULT 0
         );
       `);
+      await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT;`);
+      await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_url TEXT;`);
       await pool.query(`
         CREATE TABLE IF NOT EXISTS requests (
           id TEXT PRIMARY KEY,
           user_id TEXT NOT NULL,
           username TEXT NOT NULL,
+          email TEXT,
           channel TEXT NOT NULL,
           type TEXT NOT NULL,
           prompt TEXT NOT NULL,
@@ -117,6 +125,7 @@ export async function initDatabase(): Promise<void> {
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
       `);
+      await pool.query(`ALTER TABLE requests ADD COLUMN IF NOT EXISTS email TEXT;`);
       await pool.query(`
         CREATE INDEX IF NOT EXISTS idx_requests_created_at ON requests (created_at DESC);
       `);
@@ -156,10 +165,57 @@ export async function setStoredAdminHashIfUnset(hash: string): Promise<boolean> 
   return true;
 }
 
+export async function upsertRegisteredUser(entry: {
+  userId: string;
+  username: string;
+  email?: string;
+  photoURL?: string;
+  channel: RequestChannel;
+}): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const safeEmail = entry.email?.trim().slice(0, 200) || undefined;
+  const safePhoto = entry.photoURL?.trim().slice(0, 500) || undefined;
+
+  if (pool) {
+    await pool.query(
+      `INSERT INTO users (id, username, email, photo_url, channel, first_seen, last_active, request_count)
+       VALUES ($1, $2, $3, $4, $5, $6, $6, 0)
+       ON CONFLICT (id) DO UPDATE
+       SET username = EXCLUDED.username,
+           email = COALESCE(EXCLUDED.email, users.email),
+           photo_url = COALESCE(EXCLUDED.photo_url, users.photo_url),
+           last_active = EXCLUDED.last_active`,
+      [entry.userId, entry.username, safeEmail ?? null, safePhoto ?? null, entry.channel, nowIso]
+    );
+    return;
+  }
+
+  const existing = localStore.users[entry.userId];
+  if (existing) {
+    existing.username = entry.username;
+    if (safeEmail) existing.email = safeEmail;
+    if (safePhoto) existing.photoURL = safePhoto;
+    existing.lastActive = nowIso;
+  } else {
+    localStore.users[entry.userId] = {
+      id: entry.userId,
+      username: entry.username,
+      email: safeEmail,
+      photoURL: safePhoto,
+      channel: entry.channel,
+      firstSeen: nowIso,
+      lastActive: nowIso,
+      requestCount: 0,
+    };
+  }
+  saveLocalStore();
+}
+
 export async function logRequest(entry: {
   id: string;
   userId: string;
   username: string;
+  email?: string;
   channel: RequestChannel;
   type: RequestType;
   prompt: string;
@@ -170,24 +226,27 @@ export async function logRequest(entry: {
   const nowIso = new Date().toISOString();
   const safePrompt = entry.prompt.slice(0, 2000);
   const safePreview = entry.responsePreview.slice(0, 4000);
+  const safeEmail = entry.email?.trim().slice(0, 200) || undefined;
 
   if (pool) {
     await pool.query(
-      `INSERT INTO users (id, username, channel, first_seen, last_active, request_count)
-       VALUES ($1, $2, $3, $4, $4, 1)
+      `INSERT INTO users (id, username, email, channel, first_seen, last_active, request_count)
+       VALUES ($1, $2, $3, $4, $5, $5, 1)
        ON CONFLICT (id) DO UPDATE
        SET username = EXCLUDED.username,
+           email = COALESCE(EXCLUDED.email, users.email),
            last_active = EXCLUDED.last_active,
            request_count = users.request_count + 1`,
-      [entry.userId, entry.username, entry.channel, nowIso]
+      [entry.userId, entry.username, safeEmail ?? null, entry.channel, nowIso]
     );
     await pool.query(
-      `INSERT INTO requests (id, user_id, username, channel, type, prompt, response_preview, latency_ms, status, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      `INSERT INTO requests (id, user_id, username, email, channel, type, prompt, response_preview, latency_ms, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [
         entry.id,
         entry.userId,
         entry.username,
+        safeEmail ?? null,
         entry.channel,
         entry.type,
         safePrompt,
@@ -203,12 +262,14 @@ export async function logRequest(entry: {
   const existing = localStore.users[entry.userId];
   if (existing) {
     existing.username = entry.username;
+    if (safeEmail) existing.email = safeEmail;
     existing.lastActive = nowIso;
     existing.requestCount += 1;
   } else {
     localStore.users[entry.userId] = {
       id: entry.userId,
       username: entry.username,
+      email: safeEmail,
       channel: entry.channel,
       firstSeen: nowIso,
       lastActive: nowIso,
@@ -220,6 +281,7 @@ export async function logRequest(entry: {
     id: entry.id,
     userId: entry.userId,
     username: entry.username,
+    email: safeEmail,
     channel: entry.channel,
     type: entry.type,
     prompt: safePrompt,
@@ -345,6 +407,7 @@ export async function getRequestHistory(filters?: {
       id: string;
       user_id: string;
       username: string;
+      email: string | null;
       channel: RequestChannel;
       type: RequestType;
       prompt: string;
@@ -353,7 +416,7 @@ export async function getRequestHistory(filters?: {
       status: 'ok' | 'error';
       created_at: Date;
     }>(
-      `SELECT id, user_id, username, channel, type, prompt, response_preview, latency_ms, status, created_at
+      `SELECT id, user_id, username, email, channel, type, prompt, response_preview, latency_ms, status, created_at
        FROM requests
        ${whereClause}
        ORDER BY created_at DESC
@@ -365,6 +428,7 @@ export async function getRequestHistory(filters?: {
       id: r.id,
       userId: r.user_id,
       username: r.username,
+      email: r.email ?? undefined,
       channel: r.channel,
       type: r.type,
       prompt: r.prompt,
@@ -380,7 +444,7 @@ export async function getRequestHistory(filters?: {
       if (channel && r.channel !== channel) return false;
       if (type && r.type !== type) return false;
       if (search) {
-        const hay = `${r.username} ${r.prompt} ${r.responsePreview}`.toLowerCase();
+        const hay = `${r.username} ${r.email || ''} ${r.prompt} ${r.responsePreview}`.toLowerCase();
         if (!hay.includes(search)) return false;
       }
       return true;
@@ -394,12 +458,14 @@ export async function getUsersList(limit = 100): Promise<UserRecord[]> {
     const res = await pool.query<{
       id: string;
       username: string;
+      email: string | null;
+      photo_url: string | null;
       channel: RequestChannel;
       first_seen: Date;
       last_active: Date;
       request_count: number;
     }>(
-      `SELECT id, username, channel, first_seen, last_active, request_count
+      `SELECT id, username, email, photo_url, channel, first_seen, last_active, request_count
        FROM users
        ORDER BY last_active DESC
        LIMIT $1`,
@@ -408,6 +474,8 @@ export async function getUsersList(limit = 100): Promise<UserRecord[]> {
     return res.rows.map((u) => ({
       id: u.id,
       username: u.username,
+      email: u.email ?? undefined,
+      photoURL: u.photo_url ?? undefined,
       channel: u.channel,
       firstSeen: u.first_seen instanceof Date ? u.first_seen.toISOString() : String(u.first_seen),
       lastActive: u.last_active instanceof Date ? u.last_active.toISOString() : String(u.last_active),
